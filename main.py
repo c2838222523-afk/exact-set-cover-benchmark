@@ -1,82 +1,213 @@
 import sys
 sys.setrecursionlimit(10000)
+bc = int.bit_count
+
+
+def prune(masks):
+    """Drop duplicates and dominated sets (a subset of another set never
+    helps: the superset covers at least as much for the same cost of 1)."""
+    masks = sorted({m for m in masks if m}, key=bc, reverse=True)
+    kept = []
+    for m in masks:
+        for k in kept:
+            if m & k == m:
+                break
+        else:
+            kept.append(m)
+    return kept
+
 
 def solve_one(U, masks):
     full = (1 << U) - 1
-    masks = list({m for m in masks if m})
     union = 0
     for m in masks:
         union |= m
     if union != full:
         return -1
-    if full in masks:
+    masks = prune(masks)
+    if masks[0] == full:
         return 1
-    # greedy upper bound
+
+    # Essential-element reduction: an element covered by exactly one set
+    # forces that set into every cover.
     uncovered = full
-    ub = 0
+    forced = 0
     while uncovered:
-        best = max(masks, key=lambda m: (m & uncovered).bit_count())
-        uncovered &= ~best
-        ub += 1
-    max_size = max(m.bit_count() for m in masks)
+        counts = [0] * U
+        owner = [0] * U
+        for m in masks:
+            x = m & uncovered
+            while x:
+                b = x & -x
+                e = b.bit_length() - 1
+                counts[e] += 1
+                owner[e] = m
+                x ^= b
+        take = 0
+        x = uncovered
+        while x:
+            b = x & -x
+            e = b.bit_length() - 1
+            if counts[e] == 1:
+                take = owner[e]
+                break
+            x ^= b
+        if not take:
+            break
+        forced += 1
+        uncovered &= ~take
+    if not uncovered:
+        return forced
+    if forced:
+        masks = prune([m & uncovered for m in masks])
+        if masks[0] == uncovered:
+            return forced + 1
+
     elem_sets = [[] for _ in range(U)]
+    conflict = [0] * U  # elements coverable together with e by one set
     for m in masks:
         x = m
         while x:
             b = x & -x
-            elem_sets[b.bit_length() - 1].append(m)
+            e = b.bit_length() - 1
+            elem_sets[e].append(m)
+            conflict[e] |= m
             x ^= b
-    best = [ub]
+    # Elements sorted by ascending frequency: the first uncovered one is
+    # the minimum-branching choice, and rare-first is a good packing order.
+    order = sorted((e for e in range(U) if uncovered >> e & 1),
+                   key=lambda e: len(elem_sets[e]))
+    max_size = bc(masks[0])
 
-    def dfs(uncovered, depth):
-        if not uncovered:
-            if depth < best[0]:
-                best[0] = depth
-            return
-        # lower bound: ceil(uncovered / max set size)
-        lb = -(-uncovered.bit_count() // max_size)
-        if depth + lb >= best[0]:
-            return
-        # branch on uncovered element with fewest covering sets
-        x = uncovered
-        chosen = None
+    def greedy(u, first=0):
+        n = 0
+        if first:
+            u &= ~first
+            n = 1
+        while u:
+            best = 0
+            best_gain = -1
+            for m in masks:
+                g = bc(m & u)
+                if g > best_gain:
+                    best_gain = g
+                    best = m
+            u &= ~best
+            n += 1
+        return n
+
+    def packing(u):
+        """Lower bound: greedily pack uncovered elements no two of which
+        can be covered by a single set; each needs its own set."""
+        n = 0
+        for e in order:
+            if u >> e & 1:
+                n += 1
+                u &= ~conflict[e]
+                if not u:
+                    break
+        return n
+
+    ub = greedy(uncovered)
+    lb = packing(uncovered)
+    # Stronger root packing: repeatedly take the element whose conflict
+    # set removes the fewest remaining elements.
+    u = uncovered
+    strong = 0
+    while u:
+        best_e = -1
+        best_removed = U + 1
+        x = u
         while x:
             b = x & -x
             e = b.bit_length() - 1
-            if chosen is None or len(elem_sets[e]) < len(elem_sets[chosen]):
-                chosen = e
-                if len(elem_sets[e]) == 1:
-                    break
+            r = bc(conflict[e] & u)
+            if r < best_removed:
+                best_removed = r
+                best_e = e
             x ^= b
-        cands = sorted(elem_sets[chosen],
-                       key=lambda m: (m & uncovered).bit_count(), reverse=True)
-        for m in cands:
-            dfs(uncovered & ~m, depth + 1)
+        strong += 1
+        u &= ~conflict[best_e]
+    if strong > lb:
+        lb = strong
+    ceil_lb = -(-bc(uncovered) // max_size)
+    if ceil_lb > lb:
+        lb = ceil_lb
+    if lb >= ub:
+        return forced + ub
+    # Seeded greedy restarts to close the gap from above.
+    for m in masks[:10]:
+        cand = greedy(uncovered, m)
+        if cand < ub:
+            ub = cand
+            if lb >= ub:
+                return forced + ub
 
-    dfs(full, 0)
-    return best[0]
+    fail = {}  # uncovered -> largest budget already proven insufficient
+
+    def dfs(u, left):
+        if not u:
+            return True
+        if left == 1:
+            need = bc(u)
+            for m in masks:
+                if bc(m) < need:
+                    break
+                if m & u == u:
+                    return True
+            return False
+        if fail.get(u, -1) >= left:
+            return False
+        if packing(u) > left or -(-bc(u) // max_size) > left:
+            fail[u] = left
+            return False
+        for e in order:
+            if u >> e & 1:
+                cands = elem_sets[e]
+                break
+        parts = sorted((m & u for m in cands), key=bc, reverse=True)
+        tried = []
+        for p in parts:
+            for q in tried:
+                if p & q == p:  # dominated branch
+                    break
+            else:
+                tried.append(p)
+                if dfs(u & ~p, left - 1):
+                    return True
+        fail[u] = left
+        return False
+
+    for k in range(lb, ub):
+        if dfs(uncovered, k):
+            return forced + k
+    return forced + ub
+
 
 def main():
     data = list(map(int, sys.stdin.buffer.read().split()))
     if not data:
         return
-    it = iter(data)
-    t = next(it)
+    pos = 1
     out = []
-    for _ in range(t):
-        try:
-            U = next(it); M = next(it)
-        except StopIteration:
+    for _ in range(data[0]):
+        if pos >= len(data):
             break
+        U = data[pos]
+        M = data[pos + 1]
+        pos += 2
         masks = []
         for _ in range(M):
-            k = next(it, 0)
+            k = data[pos]
+            pos += 1
             m = 0
-            for _ in range(k):
-                m |= 1 << next(it)
+            for j in range(pos, pos + k):
+                m |= 1 << data[j]
+            pos += k
             masks.append(m)
         out.append(str(solve_one(U, masks)))
     sys.stdout.write("\n".join(out) + "\n")
+
 
 if __name__ == "__main__":
     main()
