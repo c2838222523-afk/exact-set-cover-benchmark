@@ -184,12 +184,14 @@ def solve_one(U, masks):
     return forced + ub
 
 
-def main():
-    data = list(map(int, sys.stdin.buffer.read().split()))
+def solve_bytes(raw):
+    data = list(map(int, raw.split()))
     if not data:
-        return
+        return b""
     pos = 1
     out = []
+    append = out.append
+    solve = solve_one
     for _ in range(data[0]):
         if pos >= len(data):
             break
@@ -205,8 +207,30 @@ def main():
                 m |= 1 << data[j]
             pos += k
             masks.append(m)
-        out.append(str(solve_one(U, masks)))
-    sys.stdout.write("\n".join(out) + "\n")
+        append(str(solve(U, masks)))
+    return ("\n".join(out) + "\n").encode()
+
+
+def main():
+    # make.fun program/v1 harness: one file in the input dir, answer to the
+    # output dir with the same id (.in -> .out); stdin is empty there.
+    # Locally (no input file) fall back to stdin/stdout for the brief sample.
+    import os
+    in_dir = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    try:
+        names = [n for n in os.listdir(in_dir) if n.endswith(".in")]
+    except OSError:
+        names = []
+    if names:
+        name = sorted(names)[0]
+        with open(os.path.join(in_dir, name), "rb") as f:
+            raw = f.read()
+        os.makedirs(out_dir, exist_ok=True)
+        with open(os.path.join(out_dir, name[:-3] + ".out"), "wb") as f:
+            f.write(solve_bytes(raw))
+    else:
+        sys.stdout.buffer.write(solve_bytes(sys.stdin.buffer.read()))
 
 
 if __name__ == "__main__":
