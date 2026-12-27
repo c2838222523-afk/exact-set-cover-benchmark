@@ -1,3 +1,5 @@
+# Exact minimum set cover: bitmask packing-bound branch-and-bound.
+# File harness (/input -> /output) with stdin/stdout fallback.
 import sys
 sys.setrecursionlimit(10000)
 bc = int.bit_count
